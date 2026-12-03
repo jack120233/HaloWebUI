@@ -5004,8 +5004,14 @@ async def process_chat_payload(request, form_data, user, metadata, model, tasks=
                 features.get("image_generation_options")
             )
 
+            preset_base_model_id = (
+                model.get("info", {}).get("base_model_id")
+                if model.get("preset")
+                else None
+            )
             selected_image_model = str(
-                model.get("model_id")
+                preset_base_model_id
+                or model.get("model_id")
                 or model.get("original_id")
                 or model.get("id")
                 or form_data.get("model")

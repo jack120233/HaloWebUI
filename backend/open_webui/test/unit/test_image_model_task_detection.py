@@ -3,6 +3,7 @@ import pathlib
 import sys
 from types import SimpleNamespace
 
+import pytest
 from fastapi.responses import JSONResponse
 
 
@@ -275,7 +276,32 @@ def test_image_generation_title_skips_model_call_and_uses_fallback(monkeypatch):
     assert updated_titles == ["橘猫在吃粮的照片"]
 
 
-def test_dedicated_image_model_uses_current_chat_model_before_admin_default():
+@pytest.mark.parametrize(
+    ("selected_model", "expected_model_id"),
+    [
+        (
+            {
+                "id": "13eca07c.gemini-3.1-flash-image-preview",
+                "original_id": "gemini-3.1-flash-image-preview",
+                "info": {"base_model_id": "openai"},
+            },
+            "gemini-3.1-flash-image-preview",
+        ),
+        (
+            {
+                "id": "image-preset",
+                "preset": True,
+                "info": {
+                    "base_model_id": "modelref::openai::personal::id:13eca07c::gpt-image-2.6-flare"
+                },
+            },
+            "modelref::openai::personal::id:13eca07c::gpt-image-2.6-flare",
+        ),
+    ],
+)
+def test_dedicated_image_model_uses_current_chat_model_before_admin_default(
+    selected_model, expected_model_id
+):
     captured = {}
 
     async def fake_process_filter_functions(**kwargs):
@@ -320,7 +346,7 @@ def test_dedicated_image_model_uses_current_chat_model_before_admin_default():
         user = SimpleNamespace(id="user-1", email="u@example.com", name="User", role="admin")
         metadata = {}
         form_data = {
-            "model": "13eca07c.gemini-3.1-flash-image-preview",
+            "model": selected_model["id"],
             "messages": [{"role": "user", "content": "生成一张图"}],
             "features": {
                 "image_generation_options": {
@@ -332,8 +358,7 @@ def test_dedicated_image_model_uses_current_chat_model_before_admin_default():
             },
         }
         model = {
-            "id": "13eca07c.gemini-3.1-flash-image-preview",
-            "original_id": "gemini-3.1-flash-image-preview",
+            **selected_model,
             "provider": "openai",
             "source": "personal",
             "connection_index": 1,
@@ -348,7 +373,7 @@ def test_dedicated_image_model_uses_current_chat_model_before_admin_default():
         middleware.get_sorted_filters = original_get_sorted_filters
         middleware.chat_image_generation_handler = original_chat_image_generation_handler
 
-    assert captured["image_generation_options"]["model"] == "gemini-3.1-flash-image-preview"
+    assert captured["image_generation_options"]["model"] == expected_model_id
     assert captured["image_generation_options"]["model_ref"] == {
         "provider": "openai",
         "source": "personal",
