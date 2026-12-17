@@ -73,6 +73,7 @@ from open_webui.retrieval.web.grok import search_grok
 from open_webui.retrieval.web.sougou import search_sougou
 
 from open_webui.retrieval.utils import (
+    generate_openai_batch_embeddings,
     query_collection,
     query_collection_with_hybrid_search,
     query_doc,
@@ -331,8 +332,9 @@ async def _load_web_documents_with_loader(
     urls: Sequence[str],
     *,
     loader_engine: Optional[str] = None,
+    tavily_results: Optional[list[SearchResult]] = None,
 ) -> list[Document]:
-    from open_webui.retrieval.web.utils import get_web_loader
+    from open_webui.retrieval.web.utils import SafeWebBaseLoader, get_web_loader
 
     loader = get_web_loader(
         urls,
@@ -341,7 +343,19 @@ async def _load_web_documents_with_loader(
         trust_env=request.app.state.config.WEB_SEARCH_TRUST_ENV,
         loader_engine=loader_engine,
     )
-    return await loader.aload()
+    if not tavily_results or not isinstance(loader, SafeWebBaseLoader):
+        return await loader.aload()
+
+    loader.requests_kwargs["timeout"] = 10
+    loader.raise_for_status = True
+    docs = await loader.aload()
+    results_by_url = {hit.link: hit for hit in tavily_results if hit.snippet}
+    for doc in docs:
+        hit = results_by_url.get(doc.metadata["source"])
+        if hit and len(doc.page_content.strip()) < 50:
+            doc.page_content = hit.snippet
+            doc.metadata.update(title=hit.title, source_type="search_summary")
+    return [doc for doc in docs if doc.page_content.strip()]
 
 
 def _log_text_content_summary(
@@ -462,6 +476,54 @@ class OpenAIConfigForm(BaseModel):
     url: str
     key: str
 
+    def normalize_embedding_config(self, model: str) -> str:
+        self.url = self.url.strip().rstrip("/").removesuffix("/embeddings").rstrip("/")
+        self.key = self.key.strip()
+        model = model.strip()
+        try:
+            parsed = urlparse(self.url)
+            valid_url = (
+                parsed.scheme in ("http", "https")
+                and parsed.hostname
+                and parsed.port != 0
+                and parsed.username is None
+                and not parsed.query
+                and not parsed.fragment
+            )
+        except ValueError:
+            valid_url = False
+        if not valid_url:
+            raise HTTPException(400, "请填写有效的嵌入服务基础地址或 /embeddings 地址。")
+        if not self.key or not model:
+            raise HTTPException(400, "请填写 API 密钥和嵌入模型 ID。")
+        return model
+
+
+class OpenAIEmbeddingVerifyForm(OpenAIConfigForm):
+    model: str
+
+
+@router.post("/embedding/verify")
+def verify_embedding_config(
+    form_data: OpenAIEmbeddingVerifyForm, user=Depends(get_admin_user)
+):
+    model = form_data.normalize_embedding_config(form_data.model)
+    try:
+        vectors = generate_openai_batch_embeddings(
+            model, ["HaloWebUI"], url=form_data.url, key=form_data.key
+        )
+    except RuntimeError as exc:
+        detail = str(exc).replace(form_data.key, "***")[:300]
+        raise HTTPException(400, detail) from exc
+    if (
+        not vectors
+        or not isinstance(vectors[0], list)
+        or not vectors[0]
+        or not all(isinstance(v, (int, float)) for v in vectors[0])
+    ):
+        raise HTTPException(400, "接口未返回有效向量，请确认模型支持嵌入。")
+    return {"dimensions": len(vectors[0])}
+
 
 class AzureOpenAIConfigForm(BaseModel):
     url: str
@@ -495,6 +557,10 @@ class EmbeddingModelUpdateForm(BaseModel):
 async def update_embedding_config(
     request: Request, form_data: EmbeddingModelUpdateForm, user=Depends(get_admin_user)
 ):
+    if form_data.embedding_engine == "openai" and form_data.openai_config is not None:
+        form_data.embedding_model = form_data.openai_config.normalize_embedding_config(
+            form_data.embedding_model
+        )
     log.info(
         f"Updating embedding model: {request.app.state.config.RAG_EMBEDDING_MODEL} to {form_data.embedding_model}"
     )
@@ -2806,7 +2872,9 @@ async def process_web_search(
             }
 
         try:
-            docs = await _load_web_documents_with_loader(request, urls)
+            docs = await _load_web_documents_with_loader(
+                request, urls, tavily_results=web_results if engine == "tavily" else None
+            )
         except TavilyExtractAuthError as exc:
             if engine == "tavily" or loader_engine != "tavily":
                 raise

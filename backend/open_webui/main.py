@@ -637,7 +637,14 @@ async def lifespan(app: FastAPI):
 
     await startup_haloclaw(app)
 
-    yield
+    from open_webui.utils.generated_document_retention import run_generated_document_cleanup
+
+    retention_task = asyncio.create_task(run_generated_document_cleanup())
+    try:
+        yield
+    finally:
+        retention_task.cancel()
+        await asyncio.gather(retention_task, return_exceptions=True)
 
     # Graceful shutdown: wrap each step so one failure doesn't block others
     try:

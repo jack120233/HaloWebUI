@@ -1,0 +1,66 @@
+services:
+  halowebui:
+    image: halowebui-with-code-interpreter:local
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:8080"
+    environment:
+      WEBUI_SECRET_KEY: "${WEBUI_SECRET_KEY:?Set WEBUI_SECRET_KEY in .env}"
+      ENABLE_CODE_INTERPRETER: "true"
+      CODE_INTERPRETER_ENGINE: jupyter
+      CODE_INTERPRETER_JUPYTER_URL: http://code-interpreter:8888
+      CODE_INTERPRETER_JUPYTER_AUTH: token
+      CODE_INTERPRETER_JUPYTER_AUTH_TOKEN: "${HALO_CODE_INTERPRETER_TOKEN:?Set HALO_CODE_INTERPRETER_TOKEN in .env}"
+      CODE_INTERPRETER_PROMPT_TEMPLATE: |
+        Use the Python code interpreter whenever the user requests a downloadable file or a task that requires Python.
+        Send Python inside <code_interpreter type="code" lang="python">...</code_interpreter> and end the response at the closing tag so HaloWebUI can execute it.
+        Write Markdown (.md) as UTF-8, create Word (.docx) with python-docx (import docx), and create Excel (.xlsx) with openpyxl. Both Office libraries are preinstalled.
+        Write outputs in the current working directory with relative filenames. Create related files in the same code block.
+        After saving each file, print a Markdown link such as [Download report.docx](report.docx). URL-encode the target with urllib.parse.quote when needed.
+        In the final reply, preserve every successful download link exactly as printed and use the user's language. If execution failed, correct and rerun the code before sharing links.
+    volumes:
+      - data:/app/backend/data
+    networks:
+      - default
+      - code-interpreter
+    depends_on:
+      code-interpreter:
+        condition: service_healthy
+
+  code-interpreter:
+    build: ./code-interpreter
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      JUPYTER_TOKEN: "${HALO_CODE_INTERPRETER_TOKEN:?Set HALO_CODE_INTERPRETER_TOKEN in .env}"
+    networks:
+      - code-interpreter
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import urllib.request
+          urllib.request.urlopen("http://127.0.0.1:8888/api", timeout=2).close()
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+networks:
+  code-interpreter:
+    internal: true
+
+volumes:
+  data:

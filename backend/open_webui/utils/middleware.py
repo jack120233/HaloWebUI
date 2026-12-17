@@ -150,7 +150,10 @@ from open_webui.utils.mcp import (
     get_mcp_servers_cached_data,
     get_mcp_servers_data,
 )
-from open_webui.utils.builtin_tools import get_builtin_tools
+from open_webui.utils.builtin_tools import (
+    get_builtin_tools,
+    get_model_builtin_tool_config,
+)
 from open_webui.utils.user_tools import (
     MAX_TOOL_CALL_ROUNDS_DEFAULT,
     get_user_mcp_server_connections,
@@ -2163,6 +2166,8 @@ def _resolve_web_search_strategy(
         features.get("web_search_mode"),
         WEB_SEARCH_MODE_HALO if features.get("web_search") else WEB_SEARCH_MODE_OFF,
     )
+    if get_model_builtin_tool_config(model).get("ENABLE_WEB_SEARCH_TOOL") is False:
+        requested_mode = WEB_SEARCH_MODE_OFF
 
     halo_enabled = bool(request.app.state.config.ENABLE_WEB_SEARCH)
     native_enabled = bool(
@@ -4864,6 +4869,43 @@ def apply_params_to_form_data(form_data, model):
     return form_data
 
 
+
+_DOCUMENT_EXPORT_FORMAT = (
+    r"(?:\x60?(?:[\w-][\w.-]{0,79})?\.(?:docx|md|xlsx)\x60?"
+    r"|word(?:\s*(?:文件|文档|报告|document|doc|file))?"
+    r"|(?:markdown|md)(?:\s*(?:文件|文档|file))?"
+    r"|excel(?:\s*(?:文件|表格|工作簿|电子表格|file|workbook|spreadsheet))?)"
+    r"(?![a-z0-9_])"
+)
+_DOCUMENT_EXPORT_REQUEST = re.compile(
+    r"(?:(?:请|帮我|麻烦你|能不能帮我|可以帮我|直接|然后|最后|分别|并且|并|再|please)\s*)*"
+    r"(?:(?:把|将)[^：:\n]{1,120}?)?"
+    r"(?:生成|导出|创建|制作|做成|写成|整理成|转(?:换)?[成为]|保存为|保存成|另存为"
+    r"|(?:输出|提供|给我)(?=.*(?:文件|文档|工作簿|附件|下载|\.(?:docx|md|xlsx)))"
+    r"|(?:create|generate|export|save\s+as)\s+)\s*"
+    r"(?:(?:为|成|[一二两三四五1-5][份个张套]|可下载的|可编辑的|(?:as|to|an?|the)\s+)\s*)*"
+    rf"{_DOCUMENT_EXPORT_FORMAT}"
+    rf"(?:\s*(?:、|和|以及|与|及|或|/|\band\b|\bor\b)\s*{_DOCUMENT_EXPORT_FORMAT})*"
+    r"(?:\s*(?:[一二两三四五1-5][份个张套])?(?:文件|文档|报告|格式的文件|files?|documents?))?"
+    r"(?:\s*(?:并且|并|和|同时)?\s*(?:给我|附上|提供)?(?:可点击的)?下载(?:链接)?)?"
+    r"(?:\s*(?:内容是|内容为|内容包含|主题是|包含)\s*.+|\s+(?:about|with|for|containing)\s+.+)?",
+    re.IGNORECASE,
+)
+
+
+def _requests_document_export(message):
+    if not isinstance(message, str) or not message:
+        return False
+
+    # Examples and pasted source below a quote or code fence are not commands.
+    instructions = re.split(r"(?m)^[ 	]*(?:\x60{3,}|~{3,}|>)", message, maxsplit=1)[0]
+    instructions = re.sub(r"“[^”]*”|「[^」]*」|『[^』]*』", "", instructions)
+    return any(
+        _DOCUMENT_EXPORT_REQUEST.fullmatch(clause.strip().rstrip("."))
+        for clause in re.split(r"[,，。;；!?！？\n]+", instructions)
+    )
+
+
 async def process_chat_payload(request, form_data, user, metadata, model, tasks=None):
 
     files_provided = bool(metadata.get("files_provided")) or "files" in form_data
@@ -4986,6 +5028,26 @@ async def process_chat_payload(request, form_data, user, metadata, model, tasks=
             else:
                 features.pop("image_generation_options", None)
 
+    if (
+        not (features or {}).get("code_interpreter")
+        and form_data.get("stream") is True
+        and metadata.get("chat_id")
+        and metadata.get("message_id")
+        and request.app.state.config.ENABLE_CODE_INTERPRETER
+        and _requests_document_export(user_message)
+        and (
+            user.role == "admin"
+            or has_permission(
+                user.id,
+                "features.code_interpreter",
+                request.app.state.config.USER_PERMISSIONS,
+            )
+        )
+    ):
+        features = dict(features or {})
+        features["code_interpreter"] = True
+        metadata["features"] = features
+
     skip_text_enhancements = is_dedicated_image_generation_model(model)
 
     if is_dedicated_image_generation_model(model):
@@ -5005,7 +5067,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, tasks=
             )
 
             selected_image_model = str(
-                model.get("model_id")
+                model.get("info", {}).get("base_model_id")
+                or model.get("model_id")
                 or model.get("original_id")
                 or model.get("id")
                 or form_data.get("model")
@@ -5493,6 +5556,8 @@ async def process_chat_payload(request, form_data, user, metadata, model, tasks=
                     source["document"], source["metadata"]
                 ):
                     file_id = doc_meta.get("file_id")
+                    if source.get("source", {}).get("type") == "web_search":
+                        file_id = doc_meta.get("source") or file_id
                     if file_id not in citated_file_idx:
                         citated_file_idx[file_id] = len(citated_file_idx) + 1
                     context_string += f'<source id="{citated_file_idx[file_id]}">{doc_context}</source>\n'
@@ -6296,6 +6361,10 @@ async def process_chat_response(
 
                             if after_tag:
                                 content_blocks[-1]["content"] = after_tag
+
+                            # Both interpreter tags can arrive in the same stream chunk.
+                            if content_type == "code_interpreter" and f"<{end_tag}>" in after_tag:
+                                return tag_content_handler(content_type, tags, content, content_blocks)
 
                             break
                 elif content_blocks[-1]["type"] == content_type:

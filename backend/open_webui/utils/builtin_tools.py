@@ -68,6 +68,21 @@ def _tool_spec(name: str, description: str, parameters: Dict[str, Any]) -> Dict[
     return {"name": name, "description": description, "parameters": parameters}
 
 
+def get_model_builtin_tool_config(model: Any) -> dict:
+    if not isinstance(model, dict):
+        return {}
+
+    info = model.get("info")
+    info_meta = info.get("meta") if isinstance(info, dict) else None
+    config = {}
+    for meta in (model.get("meta"), info_meta):
+        if isinstance(meta, dict):
+            overrides = meta.get("builtin_tool_config")
+            if isinstance(overrides, dict):
+                config.update(overrides)
+    return config
+
+
 def get_builtin_tools(
     request: Request, user: UserModel, metadata: dict
 ) -> Dict[str, Dict[str, Any]]:
@@ -81,15 +96,18 @@ def get_builtin_tools(
     features = metadata.get("features") or {}
     native_cfg = get_user_native_tools_config(request, user)
 
-    # Per-model built-in tool overrides (stored in model.meta.builtin_tool_config).
-    # Model-level overrides win over user-level config for shared keys.
-    model_data = metadata.get("model") or {}
-    model_meta = model_data.get("meta", {}) if isinstance(model_data, dict) else {}
-    model_tool_cfg = model_meta.get("builtin_tool_config") or {}
-    if isinstance(model_tool_cfg, dict):
-        for k, v in model_tool_cfg.items():
-            if k in native_cfg:
-                native_cfg[k] = v
+    model_tool_cfg = get_model_builtin_tool_config(metadata.get("model"))
+    for key, value in model_tool_cfg.items():
+        if key in native_cfg:
+            native_cfg[key] = value
+
+    # The model editor exposes a single Knowledge Base switch.
+    if model_tool_cfg.get("ENABLE_SEARCH_KNOWLEDGE_BASES") is False:
+        native_cfg.update(
+            ENABLE_LIST_KNOWLEDGE_BASES=False,
+            ENABLE_QUERY_KNOWLEDGE_FILES=False,
+            ENABLE_VIEW_KNOWLEDGE_FILE=False,
+        )
 
     # -------------------------
     # Web tools (networked)

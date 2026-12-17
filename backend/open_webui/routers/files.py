@@ -38,6 +38,10 @@ from open_webui.retrieval.vector.connector import VECTOR_DB_CLIENT
 from open_webui.storage.provider import Storage
 from open_webui.utils.auth import get_admin_user, get_verified_user
 from open_webui.utils.access_control import has_access
+from open_webui.utils.generated_document_retention import (
+    generated_document_download_headers,
+    is_expired_generated_document,
+)
 from open_webui.utils.file_upload_diagnostics import (
     build_file_upload_error_detail,
     classify_file_upload_error,
@@ -108,7 +112,7 @@ def has_access_to_file(
 def _user_can_access_file(
     file: Optional[FileModel], user, access_type: str = "read"
 ) -> bool:
-    if not file:
+    if not file or is_expired_generated_document(file):
         return False
 
     if file.user_id == user.id or user.role == "admin":
@@ -514,7 +518,7 @@ async def get_file_content_by_id(
                 content_type = file.meta.get("content_type")
                 filename = file.meta.get("name", file.filename)
                 encoded_filename = quote(filename)
-                headers = {}
+                headers = generated_document_download_headers(file)
 
                 if attachment:
                     headers["Content-Disposition"] = (
@@ -572,7 +576,7 @@ async def get_html_file_content_by_id(id: str, user=Depends(get_verified_user)):
             # Check if the file already exists in the cache
             if file_path.is_file():
                 log.info(f"file_path: {file_path}")
-                return FileResponse(file_path)
+                return FileResponse(file_path, headers=generated_document_download_headers(file))
             else:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -608,9 +612,8 @@ async def get_file_content_by_id(id: str, user=Depends(get_verified_user)):
         # Handle Unicode filenames
         filename = file.meta.get("name", file.filename)
         encoded_filename = quote(filename)  # RFC5987 encoding
-        headers = {
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
-        }
+        headers = generated_document_download_headers(file)
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{encoded_filename}"
 
         if file_path:
             file_path = Storage.get_file(file_path)

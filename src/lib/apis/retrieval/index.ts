@@ -330,32 +330,23 @@ type EmbeddingModelUpdateForm = {
 	[key: string]: unknown;
 };
 
-export const updateEmbeddingConfig = async (token: string, payload: EmbeddingModelUpdateForm) => {
-	let error = null;
-
-	const res = await fetch(`${RETRIEVAL_API_BASE_URL}/embedding/update`, {
+const postEmbeddingConfig = async <T>(token: string, action: 'verify' | 'update', payload: object) => {
+	const response = await fetch(`${RETRIEVAL_API_BASE_URL}/embedding/${action}`, {
 		method: 'POST',
 		headers: {
 			'Content-Type': 'application/json',
 			Authorization: `Bearer ${token}`
 		},
-		body: JSON.stringify({
-			...payload
-		})
-	})
-		.then(parseJsonResponse)
-		.catch((err) => {
-			console.log(err);
-			error = err.detail;
-			return null;
-		});
-
-	if (error) {
-		throw error;
-	}
-
-	return res;
+		body: JSON.stringify(payload)
+	});
+	return parseJsonResponse<T>(response);
 };
+
+export const verifyEmbeddingConfig = (token: string, payload: OpenAIConfigForm & { model: string }) =>
+	postEmbeddingConfig<{ dimensions: number }>(token, 'verify', payload);
+
+export const updateEmbeddingConfig = (token: string, payload: EmbeddingModelUpdateForm) =>
+	postEmbeddingConfig<EmbeddingModelUpdateForm & { status: boolean }>(token, 'update', payload);
 
 export const getRerankingConfig = async (token: string) => {
 	let error = null;

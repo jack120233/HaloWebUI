@@ -3,6 +3,7 @@ import logging
 import ftfy
 import sys
 import json
+from os import environ
 from os.path import basename
 
 from langchain_core.documents import Document
@@ -469,6 +470,19 @@ class Loader:
                 api_key=self.kwargs.get("MISTRAL_OCR_API_KEY"),
                 file_path=file_path,
                 mime_type=file_content_type,
+            )
+        elif (
+            not self.engine
+            and file_ext == "pdf"
+            and environ.get("HALO_PDF_OCR_URL")
+            and environ.get("HALO_PDF_OCR_TOKEN")
+        ):
+            loader = ExternalDocumentLoader(
+                file_path=file_path,
+                url=environ["HALO_PDF_OCR_URL"],
+                api_key=environ["HALO_PDF_OCR_TOKEN"],
+                mime_type=file_content_type,
+                user=self.user,
             )
         else:
             if file_ext == "pdf":

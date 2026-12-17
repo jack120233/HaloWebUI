@@ -1,0 +1,34 @@
+services:
+  halowebui:
+    image: halowebui-with-pdf-ocr:local
+    env_file:
+      - ./.pdf-ocr-internal.env
+    environment:
+      HALO_PDF_OCR_URL: http://pdf-ocr:8080
+    depends_on:
+      pdf-ocr:
+        condition: service_healthy
+
+  pdf-ocr:
+    image: halowebui-pdf-ocr:local
+    build: ./pdf-ocr
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cpus: 1.0
+    mem_limit: 512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    env_file:
+      - ./.pdf-ocr-internal.env
+      - path: ./.vision-ocr.env
+        format: raw
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:8080/health]
+      interval: 15s
+      timeout: 3s
+      retries: 3

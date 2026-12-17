@@ -10,6 +10,7 @@
 		resetVectorDB,
 		getEmbeddingConfig,
 		updateEmbeddingConfig,
+		verifyEmbeddingConfig,
 		getRerankingConfig,
 		updateRerankingConfig,
 		getRAGConfig,
@@ -81,6 +82,7 @@
 	};
 
 	let updateEmbeddingModelLoading = false;
+	let testingEmbedding = false;
 	let updateRerankingModelLoading = false;
 	let saving = false;
 
@@ -684,7 +686,9 @@
 			};
 	$: if (
 		autoSyncBaseline &&
-		(initialSnapshot === null || !isSettingsSnapshotEqual(snapshot, initialSnapshot))
+		initialSnapshot &&
+		isSettingsSnapshotEqual(snapshot.embedding, initialSnapshot.embedding) &&
+		!isSettingsSnapshotEqual(snapshot, initialSnapshot)
 	) {
 		initialSnapshot = cloneSettingsSnapshot(snapshot);
 	}
@@ -766,6 +770,38 @@
 			? !runtimeCapabilities.colbert_reranking_available
 			: !runtimeCapabilities.local_reranking_available);
 
+	$: embeddingBaseUrl = OpenAIUrl.trim().replace(/\/+$/, '').replace(/\/embeddings$/, '');
+
+	const clearKeyForNewOrigin = (url: string) => {
+		const original = initialSnapshot?.embedding;
+		if (
+			original && OpenAIKey === original.OpenAIKey &&
+			URL.canParse(original.OpenAIUrl) && URL.canParse(url) &&
+			new URL(url).origin !== new URL(original.OpenAIUrl).origin
+		) {
+			OpenAIKey = '';
+		}
+	};
+
+	const testEmbedding = async () => {
+		testingEmbedding = true;
+		try {
+			const { dimensions } = await verifyEmbeddingConfig(localStorage.token, {
+				url: embeddingBaseUrl,
+				key: OpenAIKey.trim(),
+				model: embeddingModel.trim()
+			});
+			toast.success(translateWithDefault(
+				$i18n, '连接成功，返回 {{dimensions}} 维向量',
+				'Connected. Received a {{dimensions}}-dimensional vector.', { dimensions }
+			));
+		} catch (error: any) {
+			toast.error(error.detail ?? error.message);
+		} finally {
+			testingEmbedding = false;
+		}
+	};
+
 	const embeddingModelUpdateHandler = async () => {
 		if (localEmbeddingUnavailable) {
 			toast.error(getEmbeddingModelSetupMessage());
@@ -785,8 +821,8 @@
 			return false;
 		}
 
-		if (embeddingEngine === 'openai' && embeddingModel === '') {
-			toast.error(tr('请填写 OpenAI 嵌入模型名称。', 'Please enter the OpenAI embedding model name.'));
+		if (embeddingEngine === 'openai' && !embeddingModel.trim()) {
+			toast.error(tr('请填写中转站或服务商提供的模型 ID。', 'Enter the model ID from your provider.'));
 			return false;
 		}
 		if (embeddingEngine === 'azure_openai' && embeddingModel === '') {
@@ -796,11 +832,11 @@
 			return false;
 		}
 
-		if (embeddingEngine === 'openai' && (OpenAIKey === '' || OpenAIUrl === '')) {
+		if (embeddingEngine === 'openai' && (!OpenAIKey.trim() || !embeddingBaseUrl)) {
 			toast.error(
 				tr(
-					'请填写 OpenAI API 基础 URL 和 API 密钥。',
-					'Please enter the OpenAI API base URL and API key.'
+					'请填写嵌入服务地址和 API 密钥。',
+					'Enter the embedding API URL and key.'
 				)
 			);
 			return false;
@@ -821,31 +857,30 @@
 		updateEmbeddingModelLoading = true;
 		const res = await updateEmbeddingConfig(localStorage.token, {
 			embedding_engine: embeddingEngine,
-			embedding_model: embeddingModel,
+			embedding_model: embeddingModel.trim(),
 			embedding_batch_size: embeddingBatchSize,
 			enable_async_embedding: enableAsyncEmbedding,
 			embedding_concurrent_requests: embeddingConcurrentRequests,
-			ollama_config: {
-				key: OllamaKey,
-				url: OllamaUrl
-			},
-			openai_config: {
-				key: OpenAIKey,
-				url: OpenAIUrl
-			},
-			azure_openai_config: {
+			ollama_config: embeddingEngine === 'ollama' ? { key: OllamaKey, url: OllamaUrl } : undefined,
+			openai_config: embeddingEngine === 'openai' ? { key: OpenAIKey.trim(), url: embeddingBaseUrl } : undefined,
+			azure_openai_config: embeddingEngine === 'azure_openai' ? {
 				key: AzureOpenAIKey,
 				url: AzureOpenAIUrl,
 				version: AzureOpenAIVersion
-			}
-		}).catch(async (error) => {
-			toast.error(`${error}`);
-			await setEmbeddingConfig();
+			} : undefined
+		}).catch((error) => {
+			toast.error(error.detail ?? error.message);
 			return null;
 		});
 		updateEmbeddingModelLoading = false;
 
 		if (res?.status === true) {
+			embeddingModel = res.embedding_model;
+			if (res.openai_config) {
+				OpenAIUrl = res.openai_config.url;
+				OpenAIKey = res.openai_config.key;
+			}
+			initialSnapshot.embedding = cloneSettingsSnapshot(buildSnapshot().embedding);
 			toast.success(
 				translateWithDefault(
 					$i18n,
@@ -924,6 +959,11 @@
 	};
 
 	const submitHandler = async () => {
+		if (selectedTab === 'embedding') {
+			await embeddingModelUpdateHandler();
+			return;
+		}
+
 		applyExtractionEngine(selectedExtractionEngine as ContentEngineId);
 		const selectedProviderConfig =
 			RAGConfig.DOCUMENT_PROVIDER_CONFIGS?.[RAGConfig.DOCUMENT_PROVIDER] ?? {};
@@ -1061,8 +1101,8 @@
 		}
 
 		if (RAGConfig.FILE_PROCESSING_DEFAULT_MODE === 'retrieval') {
-			const embeddingUpdated = await embeddingModelUpdateHandler();
-			if (!embeddingUpdated) {
+			if (initialSnapshot.embedding.embeddingEngine === '' && !runtimeCapabilities.local_embedding_available) {
+				toast.error(getEmbeddingModelSetupMessage());
 				return;
 			}
 
@@ -1100,7 +1140,7 @@
 		await tick();
 		await tick();
 		startBaselineSync();
-		initialSnapshot = cloneSettingsSnapshot(buildSnapshot());
+		initialSnapshot = { ...cloneSettingsSnapshot(buildSnapshot()), embedding: initialSnapshot.embedding };
 		toast.success(tr('文档设置已保存。', 'Document settings saved.'));
 		dispatch('save');
 	};
@@ -1967,7 +2007,7 @@
 												disabled: !runtimeCapabilities.local_embedding_available
 											},
 											{ value: 'ollama', label: $i18n.t('Ollama') },
-											{ value: 'openai', label: $i18n.t('OpenAI') },
+											{ value: 'openai', label: tr('OpenAI 兼容（含中转站）', 'OpenAI compatible / custom') },
 											{ value: 'azure_openai', label: 'Azure OpenAI' }
 										]}
 										className="w-fit"
@@ -1975,7 +2015,8 @@
 											if (e.detail.value === 'ollama') {
 												embeddingModel = '';
 											} else if (e.detail.value === 'openai') {
-												embeddingModel = 'text-embedding-3-small';
+												embeddingModel = initialSnapshot?.embedding.embeddingEngine === 'openai'
+													? initialSnapshot.embedding.embeddingModel : 'text-embedding-3-small';
 											} else if (e.detail.value === 'azure_openai') {
 												embeddingModel = 'text-embedding-3-small';
 											} else if (e.detail.value === '') {
@@ -1995,18 +2036,23 @@
 									<div class="mt-3 space-y-3 border-t border-gray-100/60 pt-3 dark:border-gray-800/40">
 										<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
 											<div class="text-xs font-medium text-gray-500 dark:text-gray-400">
-												{tr('API 基础 URL', 'API Base URL')}
+												{tr('服务地址', 'API URL')}
 											</div>
 											<div class="w-full sm:w-1/2">
 												<input
 													class="glass-input w-full px-3 py-2 text-sm dark:text-gray-300"
-													placeholder={tr(
-														'填写 OpenAI 兼容 API 基础 URL',
-														'Enter the OpenAI-compatible API base URL'
-													)}
+													type="url"
+													aria-label={tr('服务地址', 'API URL')}
+													placeholder="https://api.example.com/v1"
 													bind:value={OpenAIUrl}
+													on:input={(event) => clearKeyForNewOrigin(event.currentTarget.value)}
 													required
 												/>
+												{#if embeddingBaseUrl}
+													<div class="mt-1.5 break-all text-xs text-gray-500 dark:text-gray-400">
+														{tr('请求地址', 'Request URL')} · {embeddingBaseUrl}/embeddings
+													</div>
+												{/if}
 											</div>
 										</div>
 										<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -2016,7 +2062,7 @@
 											<div class="w-full sm:w-1/2">
 												<SensitiveInput
 													inputClassName="w-full text-sm"
-													placeholder={tr('填写 OpenAI API 密钥', 'Enter the OpenAI API key')}
+													placeholder={tr('填写对应服务商的 API 密钥', 'Enter the API key for this provider')}
 													bind:value={OpenAIKey}
 												/>
 											</div>
@@ -2103,9 +2149,28 @@
 
 						<div class="glass-item p-5">
 							<div class="mb-1.5 text-xs font-medium text-gray-500 dark:text-gray-400">
-								{tr('嵌入模型', 'Embedding Model')}
+								{embeddingEngine === 'openai' ? tr('自定义模型 ID', 'Custom model ID') : tr('嵌入模型', 'Embedding Model')}
 							</div>
-							{#if embeddingEngine === 'ollama'}
+							{#if embeddingEngine === 'openai'}
+								<div class="flex flex-col gap-2 sm:flex-row">
+									<input
+										class="glass-input min-w-0 flex-1 px-3 py-2 text-sm dark:text-gray-300"
+										aria-label={tr('自定义模型 ID', 'Custom model ID')}
+										placeholder={tr('填写服务商提供的模型 ID，例如 BAAI/bge-m3', 'Enter a model ID, e.g. BAAI/bge-m3')}
+										bind:value={embeddingModel}
+										required
+									/>
+									<button
+										type="button"
+										class="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 px-4 py-2 text-sm font-medium hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
+										disabled={testingEmbedding || saving || !OpenAIKey.trim() || !embeddingBaseUrl || !embeddingModel.trim()}
+										on:click={testEmbedding}
+									>
+										{#if testingEmbedding}<Spinner className="size-4" />{/if}
+										{testingEmbedding ? tr('测试中…', 'Testing…') : tr('测试连接', 'Test connection')}
+									</button>
+								</div>
+							{:else if embeddingEngine === 'ollama'}
 								<input
 									class="glass-input w-full px-3 py-2 text-sm dark:text-gray-300"
 									bind:value={embeddingModel}

@@ -840,8 +840,11 @@ def generate_openai_batch_embeddings(
     except BatchTooLargeError:
         raise
     except Exception as e:
-        log.exception(f"Error generating openai batch embeddings: {e}")
-        raise RuntimeError(build_error_detail(e)) from e
+        detail = build_error_detail(e)
+        if key:
+            detail = detail.replace(key, "***")
+        log.error("Error generating openai batch embeddings: %s", detail)
+        raise RuntimeError(detail) from None
 
 
 def generate_ollama_batch_embeddings(

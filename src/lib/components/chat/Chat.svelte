@@ -981,14 +981,16 @@
 		);
 	};
 
-	const getSelectionDrivenWebSearchState = (): {
-		mode: WebSearchMode;
-		source: WebSearchModeSource;
-	} | null => {
-		const requestedIds = selectedModelIds.filter(
+	const getSelectionDrivenWebSearchState = (
+		selection: typeof selectedModelIds,
+		availableModels: Map<string, Model>
+	): { mode: WebSearchMode; source: WebSearchModeSource } | null => {
+		const requestedIds = selection.filter(
 			(id): id is string => typeof id === 'string' && id.trim() !== ''
 		);
-		const resolvedModels = getResolvedSelectedWebSearchModels();
+		const resolvedModels = requestedIds
+			.map((id) => availableModels.get(id))
+			.filter((model): model is Model => Boolean(model));
 
 		if (requestedIds.length > 0 && resolvedModels.length !== requestedIds.length) {
 			return null;
@@ -996,7 +998,7 @@
 
 		return resolveModelBuiltinWebSearchState(
 			resolvedModels,
-			getPreferredDefaultWebSearchMode(),
+			getPreferredDefaultWebSearchMode(resolvedModels),
 			pickModelDefaultWebSearchMode
 		);
 	};
@@ -2265,7 +2267,7 @@
 	}
 
 	$: {
-		const selectionDrivenState = getSelectionDrivenWebSearchState();
+		const selectionDrivenState = getSelectionDrivenWebSearchState(selectedModelIds, modelsMap);
 		const shouldApplyModelOff =
 			selectionDrivenState?.source === 'model' && selectionDrivenState.mode === 'off';
 		if (
