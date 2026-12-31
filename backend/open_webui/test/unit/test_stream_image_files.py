@@ -19,6 +19,7 @@ from open_webui.utils.middleware import (  # noqa: E402
     _has_nonempty_text_content,
     _has_visible_assistant_output,
     _has_visible_message_files,
+    _is_open_tag_content_block,
     _merge_message_files,
     merge_message_files,
     normalize_message_files,
@@ -158,6 +159,28 @@ def test_has_visible_assistant_output_rejects_empty_text_and_files():
     assert _has_visible_message_files([]) is False
     assert _has_visible_message_files([{"type": "file", "id": "file_123"}]) is False
     assert _has_visible_assistant_output([{"type": "text", "content": ""}], []) is False
+
+
+def test_interpreter_block_accepts_stream_chunks_only_until_output():
+    block = {"type": "code_interpreter", "content": ""}
+    assert _is_open_tag_content_block(block)
+
+    block["content"] = "print("
+    assert _is_open_tag_content_block(block)
+
+    block["output"] = {}
+    assert not _is_open_tag_content_block(block)
+
+
+def test_open_tag_detection_preserves_reasoning_and_solution_boundaries():
+    reasoning = {"type": "reasoning", "content": "", "end_tag": "/think"}
+    assert _is_open_tag_content_block(reasoning)
+    reasoning["duration"] = 0
+    assert not _is_open_tag_content_block(reasoning)
+    assert _is_open_tag_content_block(
+        {"type": "solution", "content": "", "end_tag": "|end_of_solution|"}
+    )
+    assert not _is_open_tag_content_block({"type": "tool_calls", "content": []})
 
 
 def test_append_text_to_content_blocks_appends_to_existing_text_block():

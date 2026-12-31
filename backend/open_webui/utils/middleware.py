@@ -1225,6 +1225,19 @@ def _has_visible_assistant_output(content_blocks: Any, message_files: Any) -> bo
     )
 
 
+def _is_open_tag_content_block(block: Any) -> bool:
+    if not isinstance(block, dict) or not isinstance(block.get("content"), str):
+        return False
+    block_type = str(block.get("type") or "").strip().lower()
+    if block_type == "code_interpreter":
+        return "output" not in block
+    if block_type == "reasoning":
+        return block.get("duration") is None and bool(block.get("end_tag"))
+    if block_type == "solution":
+        return bool(block.get("end_tag"))
+    return False
+
+
 def _append_text_to_content_blocks(content_blocks: Any, text: str) -> Optional[dict]:
     """Append visible assistant text without mutating non-text blocks.
 
@@ -7117,9 +7130,14 @@ async def process_chat_response(
                                         )
 
                                     content = f"{content}{value}"
-                                    _append_text_to_content_blocks(
-                                        content_blocks, value
-                                    )
+                                    if content_blocks and _is_open_tag_content_block(
+                                        content_blocks[-1]
+                                    ):
+                                        content_blocks[-1]["content"] += value
+                                    else:
+                                        _append_text_to_content_blocks(
+                                            content_blocks, value
+                                        )
 
                                     if DETECT_REASONING:
                                         content, content_blocks, _ = (
